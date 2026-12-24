@@ -1,0 +1,42 @@
+# All settings live here. Change a value, save, commit and push. The next run uses it.
+# This file is public. Never put passwords, keys or your ntfy topic in it.
+
+timezone: Europe/Prague        # Summer and winter time are handled automatically.
+
+news:
+  window_hours: 6              # Only count articles this recent.
+  notify_outlets: 4            # Notify when this many different outlets cover a story.
+  # How alike two headlines must be to count as one event (0 to 1).
+  # Raise it if unrelated stories get mixed. Lower it if one event is split up.
+  group_similarity: 0.6
+  # How alike a story must be to one already handled to be treated as a repeat.
+  # Lower = fewer repeats, but a genuinely new twist is more likely to be skipped.
+  repeat_similarity: 0.5
+  # A story is forgotten only after this many days without 4+ outlets covering it.
+  remember_days: 3
+  feeds:                       # "lang: cs" marks Czech outlets.
+    - {name: BBC, url: "https://feeds.bbci.co.uk/news/world/rss.xml"}
+    - {name: The Guardian, url: "https://www.theguardian.com/world/rss"}
+    - {name: New York Times, url: "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"}
+    - {name: Washington Post, url: "https://feeds.washingtonpost.com/rss/world"}
+    - {name: Al Jazeera, url: "https://www.aljazeera.com/xml/rss/all.xml"}
+    - {name: Deutsche Welle, url: "https://rss.dw.com/rdf/rss-en-world"}
+    - {name: France 24, url: "https://www.france24.com/en/rss"}
+    - {name: CNBC, url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362"}
+    - {name: CBS News, url: "https://www.cbsnews.com/latest/rss/world"}
+    - {name: Euronews, url: "https://www.euronews.com/rss?level=theme&name=news"}
+    - {name: ČT24, url: "https://ct24.ceskatelevize.cz/rss", lang: cs}
+    - {name: iROZHLAS, url: "https://www.irozhlas.cz/rss/irozhlas/section/zpravy-svet", lang: cs}
+
+stocks:
+  watchlist: [AAPL, NVDA, TSLA, MSFT, AMZN]
+  watchlist_move_percent: 5    # Notify when a watchlist stock moves this much in a day.
+  other_move_percent: 10       # Notify when any other tracked stock moves this much.
+  min_company_value_usd: 2000000000   # Ignore smaller companies (2 billion dollars).
+  list_length: 8               # Rows in each dashboard list.
+
+notifications:
+  max_per_day: 6               # The morning summary is extra.
+  summary_time: "08:00"        # Keep the quotes around times.
+  quiet_from: "22:00"
+  quiet_until: "07:30"
