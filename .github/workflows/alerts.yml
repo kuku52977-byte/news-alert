@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 15
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.again.outputs.page_url }}
     env:
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       DASHBOARD_KEY: ${{ secrets.DASHBOARD_KEY }}
@@ -97,6 +97,12 @@ jobs:
           python app.py send
           bash save.sh
 
+      - name: Keep the schedule on
+        if: ${{ !inputs.test }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/alerts.yml/enable"
+
       - name: Build the dashboard
         if: ${{ !inputs.test }}
         run: python app.py site
@@ -107,9 +113,10 @@ jobs:
       - uses: actions/deploy-pages@v5
         if: ${{ !inputs.test }}
         id: deploy
-
-      - name: Keep the schedule on
-        if: ${{ !inputs.test }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/alerts.yml/enable"
+        continue-on-error: true
+      # GitHub sometimes cannot find the upload right after receiving it, so try once more.
+      - run: sleep 30
+        if: steps.deploy.outcome == 'failure'
+      - uses: actions/deploy-pages@v5
+        if: steps.deploy.outcome == 'failure'
+        id: again
