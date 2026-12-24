@@ -1,0 +1,114 @@
+name: News and stock alerts
+
+on:
+  schedule:
+    # Three times an hour, off the busy full hour. :03 makes the 08:00 summary go out soon after 08:00.
+    - cron: "3,23,43 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: Only send one test notification
+        type: boolean
+        default: false
+
+permissions:
+  actions: write    # keeps the schedule switched on
+  contents: write   # saves what was already sent
+  id-token: write   # publishes the dashboard
+  pages: write
+
+concurrency:
+  group: alerts     # two runs at once could send the same alert twice
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      DASHBOARD_KEY: ${{ secrets.DASHBOARD_KEY }}
+      ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+      ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+      FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
+      MODEL_CACHE: ${{ github.workspace }}/.model
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+
+      - name: Check settings
+        run: |
+          test -n "$NTFY_TOPIC" || { echo "::error::Add the NTFY_TOPIC secret (README step 4)."; exit 1; }
+          test -n "$DASHBOARD_KEY" || { echo "::error::Add the DASHBOARD_KEY secret (README step 4)."; exit 1; }
+          echo "DASHBOARD_URL=https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/" >> "$GITHUB_ENV"
+
+      - name: Send a test notification
+        if: inputs.test
+        run: python app.py test
+
+      - uses: actions/cache@v6
+        if: ${{ !inputs.test }}
+        with:
+          path: .model
+          key: model-${{ hashFiles('requirements.txt') }}
+
+      - name: Load what was already sent
+        if: ${{ !inputs.test }}
+        run: |
+          # Only a missing branch means "first run". On any other error stop, or old alerts would be sent again.
+          code=0
+          git ls-remote --exit-code origin refs/heads/data > /dev/null || code=$?
+          if [ "$code" = 0 ]; then
+            git fetch -q origin data
+            mkdir -p state
+            git show FETCH_HEAD:state.enc > state/state.enc
+          elif [ "$code" = 2 ]; then
+            echo "First run, nothing saved yet."
+          else
+            exit 1
+          fi
+          # The data branch holds one encrypted file and no history, so the repo never grows.
+          cat > save.sh <<'EOF'
+          set -euo pipefail
+          export GIT_AUTHOR_NAME=alerts GIT_AUTHOR_EMAIL=alerts@users.noreply.github.com
+          export GIT_COMMITTER_NAME=alerts GIT_COMMITTER_EMAIL=alerts@users.noreply.github.com
+          blob=$(git hash-object -w state/state.enc)
+          tree=$(printf '100644 blob %s\tstate.enc\n' "$blob" | git mktree)
+          git push -q --force origin "$(git commit-tree "$tree" -m state):refs/heads/data"
+          EOF
+
+      - name: Read news and stocks
+        if: ${{ !inputs.test }}
+        run: python app.py collect
+
+      # Saved before sending: if a run dies halfway, an alert may be lost but never repeated.
+      - name: Save, send, save
+        if: ${{ !inputs.test }}
+        run: |
+          bash save.sh
+          python app.py send
+          bash save.sh
+
+      - name: Build the dashboard
+        if: ${{ !inputs.test }}
+        run: python app.py site
+      - uses: actions/upload-pages-artifact@v5
+        if: ${{ !inputs.test }}
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        if: ${{ !inputs.test }}
+        id: deploy
+
+      - name: Keep the schedule on
+        if: ${{ !inputs.test }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/alerts.yml/enable"

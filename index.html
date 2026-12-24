@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<link rel="icon" href="data:,">
+<title>News and stocks</title>
+<style>
+  :root { --bg: #121212; --line: #333; --text: #ededed; --soft: #b0b0b0; --up: #4ade80; --down: #ff8080; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, Roboto, sans-serif; }
+  main { max-width: 1080px; margin: auto; padding: 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  h3 { font-size: 16px; margin: 0; font-weight: 600; }
+  p { margin: 0; }
+  section { margin-top: 32px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { border-top: 1px solid var(--line); padding: 12px 0; overflow-wrap: anywhere; }
+  a { color: inherit; text-underline-offset: 3px; }
+  a:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .soft { color: var(--soft); font-size: 14px; }
+  .links { display: flex; flex-wrap: wrap; gap: 0 16px; }
+  .links a, .tap { display: inline-flex; align-items: center; min-height: 44px; }
+  .stock { display: grid; grid-template-columns: 1fr auto 84px; gap: 12px; align-items: center; }
+  .stock a { text-decoration: none; min-height: 44px; display: block; }
+  .stock .soft { display: block; }
+  .number { font-variant-numeric: tabular-nums; text-align: right; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .grid { display: grid; gap: 0 32px; }
+  @media (min-width: 720px) { .grid { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>News and stocks</h1>
+  <p id="status" class="soft" role="status">Loading…</p>
+  <div id="content"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function link(text, url, className = "") {
+  if (!/^https?:\/\//.test(url || "")) return el("span", { className }, text);
+  return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", className }, text);
+}
+
+const when = iso => new Date(iso).toLocaleString("en-GB",
+  { timeZone: "Europe/Prague", weekday: "short", hour: "2-digit", minute: "2-digit" });
+
+function section(title, items, empty, note) {
+  const box = el("section", {}, el("h2", {}, title));
+  if (note) box.append(el("p", { className: "soft" }, note));
+  box.append(items.length ? el("ul", {}, ...items) : el("p", { className: "soft" }, empty));
+  return box;
+}
+
+function stock(row) {
+  const shown = Math.abs(row.percent).toFixed(1);
+  const sign = shown === "0.0" ? "" : row.percent > 0 ? "+" : "−";
+  const tone = sign === "+" ? "up" : sign ? "down" : "";
+  return el("li", { className: "stock" },
+    link(el("span", {}, row.symbol, el("span", { className: "soft" }, row.name)),
+      "https://finance.yahoo.com/quote/" + row.symbol.replace(".", "-")),
+    el("span", { className: "number" }, "$" + row.price.toFixed(2)),
+    el("span", { className: "number " + tone }, `${sign}${shown}%`));
+}
+
+const results = { sent: "Sent", failed: "Not delivered, will try again", unknown: "May not have arrived" };
+
+function show(data) {
+  const age = (Date.now() - new Date(data.updated)) / 36e5;
+  $("status").textContent = `Updated ${when(data.updated)}` +
+    (age > 3 ? ". This is over 3 hours old, so check the Actions tab on GitHub." : "");
+  const s = data.stocks;
+  const parts = [];
+  if (data.problems.length) parts.push(section("Problems", data.problems.map(p => el("li", {}, p))));
+  parts.push(section("Top stories", data.stories.map(story => el("li", {},
+    el("h3", {}, story.title),
+    el("p", { className: "soft" }, `${story.outlets} outlets in the last 6 hours`),
+    el("div", { className: "links" }, ...story.links.map(l => link(l.outlet, l.url))))),
+    "No story is covered by two or more outlets right now."));
+  if (s.watchlist) {
+    const day = new Date(s.date + "T12:00:00Z").toLocaleDateString("en-GB",
+      { weekday: "long", day: "numeric", month: "long" });
+    parts.push(section("Watchlist", s.watchlist.map(stock), "No prices.",
+      `Trading day: ${day}. Prices are at least 15 minutes old.`));
+    parts.push(el("div", { className: "grid" },
+      section("Biggest gainers", s.gainers.map(stock), "None."),
+      section("Biggest losers", s.losers.map(stock), "None.")));
+    parts.push(section("Most active", s.active.map(stock), "None.", "Ranked by money traded."));
+  }
+  parts.push(section("Waiting for the morning summary", data.missed.map(a =>
+    el("li", {}, link(a.recap, a.url, "tap"))), "Nothing waiting."));
+  parts.push(section("Recent notifications", data.log.map(a => el("li", {},
+    link(a.title, a.url, "tap"),
+    el("p", { style: "white-space: pre-line" }, a.body),
+    el("p", { className: "soft" }, `${results[a.result]}, ${when(a.time)}`))), "None yet."));
+  parts.push(el("section", { className: "soft" }, "Data: Alpaca, Finnhub, ",
+    link("Rates By Exchange Rate API", "https://www.exchangerate-api.com"), " and the linked outlets."));
+  $("content").replaceChildren(...parts);
+}
+
+async function start() {
+  // The key sits after "#", which browsers never send to the server.
+  const fromLink = location.hash.slice(1);
+  if (fromLink) {
+    localStorage.setItem("news-key", fromLink);
+    history.replaceState(null, "", location.pathname);
+  }
+  const key = localStorage.getItem("news-key");
+  if (!key) return $("status").textContent = "Open your private dashboard link once on this device.";
+  let raw;
+  try {
+    const reply = await fetch("data.enc", { cache: "no-store" });
+    if (!reply.ok) throw new Error();
+    raw = new Uint8Array(await reply.arrayBuffer());
+  } catch { return $("status").textContent = "Could not load the data. Check your connection and reload."; }
+  try {
+    const bytes = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const secret = await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["decrypt"]);
+    const text = await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) }, secret, raw.slice(12));
+    show(JSON.parse(new TextDecoder().decode(text)));
+  } catch { $("status").textContent = "The key does not match. Open your private dashboard link again."; }
+}
+addEventListener("hashchange", start);
+start();
+</script>
+</body>
+</html>
