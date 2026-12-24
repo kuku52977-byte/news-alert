@@ -246,7 +246,8 @@ def pick_stocks(rows, cfg, companies, now, budget=None):
 
 
 def limit(symbol, cfg):
-    return cfg["watchlist_move_percent"] if symbol in cfg["watchlist"] else cfg["other_move_percent"]
+    usual = cfg["watchlist_move_percent"] if symbol in cfg["watchlist"] else cfg["other_move_percent"]
+    return cfg["custom_move_percent"].get(symbol, usual)
 
 
 BAD, GOOD, MIXED = ("This kind of news usually pushes a price down.", "This kind of news usually pushes a price up.",

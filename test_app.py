@@ -15,7 +15,7 @@ import app
 PRAGUE = ZoneInfo("Europe/Prague")
 RULES = {"max_per_day": 6, "summary_time": "08:00", "quiet_from": "22:00", "quiet_until": "07:30"}
 NEWS = {"group_similarity": 0.6, "repeat_similarity": 0.5, "notify_outlets": 4, "remember_days": 3}
-STOCKS = {"watchlist": ["AAPL", "NVDA"], "watchlist_move_percent": 5, "other_move_percent": 10,
+STOCKS = {"watchlist": ["AAPL", "NVDA", "SPY"], "custom_move_percent": {"SPY": 2}, "watchlist_move_percent": 5, "other_move_percent": 10,
           "watchlist_event_move_percent": 2, "event_move_percent": 5, "remember_event_days": 5, "min_company_value_usd": 2e9, "list_length": 8}
 
 
@@ -142,6 +142,11 @@ class Stocks(unittest.TestCase):
         self.assertEqual(first[0]["title"], "NVDA up 6.2% today")
         self.assertEqual(first[0]["body"], "No clear reason found.\nAnalysts: 30 buy, 5 hold, 2 sell.")
         self.assertEqual(self.alerts(state, "NVDA", 9, 9), [])
+
+    def test_custom_limit(self):
+        self.assertEqual(self.alerts(app.new_state(), "SPY", -1.9, -1.9), [])
+        self.assertEqual(self.alerts(app.new_state(), "SPY", -2.1, -2.1)[0]["title"], "SPY down 2.1% today")
+        self.assertEqual(self.alerts(app.new_state(), "NVDA", -2.1, -2.1), [])
 
     def test_split_or_small_move_is_not_sent(self):
         self.assertEqual(self.alerts(app.new_state(), "NVDA", -90, 0.4), [])
