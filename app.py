@@ -152,6 +152,7 @@ UP = r"(?:up|higher|ris\w+|rose|jump\w*|surg\w+|soar\w*|climb\w*|gain\w*|rall(?:
 DOWN = r"(?:down|lower|fall\w*|fell|drop\w*|slump\w*|plung\w+|slid\w*|tumbl\w+|sink\w*|sank|plummet\w*|crash\w*)"
 CAUSE = r"(?:after|as|on|following|amid|because)"
 CAP_DAYS = 7
+MAX_CHECKS = 30
 CAP_LOOKUPS = 40  # shortcut: stays inside Finnhub's 60 calls a minute; the rest wait for the next run
 
 
@@ -238,7 +239,9 @@ def pick_stocks(rows, cfg, companies, now, budget=None):
         "gainers": [r for r in sorted(kept, key=lambda r: -r["percent"]) if r["percent"] > 0][:n],
         "losers": [r for r in sorted(kept, key=lambda r: r["percent"]) if r["percent"] < 0][:n],
         "active": sorted(kept, key=lambda r: -r["traded"])[:n],
-        "moves": [r for r in kept if abs(r["percent"]) >= limit(r["symbol"], cfg)],
+        # Watchlist first, then the biggest names that moved enough to matter.
+        "check": sorted((r for r in kept if r["symbol"] in watchlist or abs(r["percent"]) >= cfg["event_move_percent"]),
+                        key=lambda r: (r["symbol"] not in watchlist, -r["traded"]))[:MAX_CHECKS],
     }
 
 
@@ -246,42 +249,124 @@ def limit(symbol, cfg):
     return cfg["watchlist_move_percent"] if symbol in cfg["watchlist"] else cfg["other_move_percent"]
 
 
+BAD, GOOD, MIXED = ("This kind of news usually pushes a price down.", "This kind of news usually pushes a price up.",
+                    "This kind of news can push a price either way.")
+# The words between the company name and the event may not switch to another company
+# ("Nvidia rises after Intel CEO resigns"), so a linking word must lead back to the same one.
+GAP = r"(?:(?!\b(?:after|as|on|following|amid|because|while|and|but)\b(?! (?:its|the company|CEO|\w+ing)\b)).){0,45}?"
+RESULTS = r"\b.{0,40}\b(?:estimates?|expectations|forecasts?)\b"
+OUTLOOK = r"\b.{0,30}\b(?:guidance|forecasts?|outlook)\b"
+CONTRACT = r"\b.{0,45}\b(?:contracts?|deals?|orders?)\b"
+EVENTS = (
+    ("top boss leaving", MIXED, r"\b(?:CEO|CFO|chief executive|chief financial officer|chair(?:man|woman)?)\b.{0,40}"
+     r"\b(?:resign\w*|step(?:s|ping)? down|depart\w*|fired|ousted|quits?|retir\w+|leav(?:es|ing)|to leave)\b"),
+    ("bankruptcy", BAD, r"\b(?:bankruptcy|chapter 11|insolven\w+)\b"),
+    ("contract lost or ended", BAD, r"\b(?:los(?:es|t|ing)|cancel\w*|terminat\w+|end(?:s|ed))" + CONTRACT),
+    ("contract won", GOOD, r"\b(?:win(?:s|ning)?|won|secur\w+|award\w*|land(?:s|ed|ing)|sign(?:s|ed|ing)|gets|receives)" + CONTRACT),
+    ("weak outlook", BAD, r"\bprofit warning\b|\b(?:cut(?:s|ting)?|lower\w*|slash\w*|withdr\w+|soft|weak\w*|downbeat|dull)" + OUTLOOK
+     + r"|\b(?:guidance|forecast|outlook)\b.{0,20}\b(?:disappoints|misses|trails)\b"),
+    ("outlook raised", GOOD, r"\b(?:rais\w+|lift\w*|boost\w*|hik\w+)" + OUTLOOK),
+    ("results missed forecasts", BAD, r"\bmiss(?:es|ed|ing)?" + RESULTS),
+    ("results beat forecasts", GOOD, r"\b(?:beat(?:s|ing)?|top(?:s|ped|ping)|exceed\w*)" + RESULTS),
+    ("legal trouble", BAD, r"\b(?:sued|fined|charged with|(?:fac(?:es|ing)|hit with|under)\b.{0,40}"
+     r"\b(?:lawsuit|probe|investigation|charges))\b"),
+    ("product recall", BAD, r"\b(?:recalls|recalling|to recall|issues\b.{0,20}\brecall)\b"),
+    ("data breach", BAD, r"\b(?:data breach|hacked|(?:hit by|suffers)\b.{0,20}\bcyber ?attack)\b"),
+    ("job cuts", MIXED, r"\b(?:layoffs?|lay(?:s|ing)? off|job cuts|(?:cut|cuts|cutting|slash\w*)\b.{0,25}\bjobs)\b"),
+    ("takeover news", MIXED, r"\b(?:acquir\w+|acquisition|merg(?:er|es|ing)|takeover|buyout)\b"),
+    ("regulator approval", GOOD, r"\b(?:(?:FDA|EU|regulat\w+)\b.{0,25}\bapprov\w+|(?:wins|gets|receives)\b.{0,25}\bapproval)\b"),
+    ("share buyback", GOOD, r"\b(?:buybacks?|share repurchase)\b"),
+)
+# Guesses, opinion pieces and law-firm adverts are not events.
+NOT_EVENTS = re.compile(r"\?|\b(?:could|may|might|would|should|if|why|rumou?r\w*|reportedly|denies|denied|law firm|"
+                        r"class action|investor alert|shareholder alert|deadline|investors who)\b", re.I)
+VAGUE_NAMES = {"the", "general", "american", "united", "first", "national", "international", "bank", "southern", "global"}
+
+
+def name_pattern(symbol, name):
+    words = re.split(r"[\s,.]+", name)
+    word = " ".join(words[:2] if words[0].lower() in VAGUE_NAMES else words[:1])
+    # Capitals matter: "Intel" is a company, "intel" is not. One-letter symbols are ordinary letters too.
+    options = {re.escape(w) for w in (word, word.title(), word.upper())}
+    ticker = rf"\b{re.escape(symbol)}\b" if len(symbol) > 1 else rf"\({symbol}\)"
+    return rf"(?:\b(?:{'|'.join(sorted(options))})\b|{ticker})"
+
+
+def source(article):
+    return {"text": f"{shorten(clean(article.get('headline')), 200)} ({article.get('source') or 'source'})",
+            "url": article["url"]}
+
+
 def find_reason(symbol, name, percent, articles):
     """A headline counts only if it names the company, the right direction and a cause, in that order."""
-    word = re.escape(re.split(r"[\s,.]", name)[0])
-    pattern = rf"\b(?:(?i:{word})|{re.escape(symbol)})\b.*\b(?i:{UP if percent > 0 else DOWN})\b.*\b(?i:{CAUSE})\b"
+    pattern = name_pattern(symbol, name) + rf".*\b(?i:{UP if percent > 0 else DOWN})\b.*\b(?i:{CAUSE})\b"
+    return next((source(a) for a in articles if re.search(pattern, clean(a.get("headline")))), None)
+
+
+def find_events(symbol, name, articles):
+    """Things that happened to this company, from headlines that say so plainly. One article per kind."""
+    company_name = name_pattern(symbol, name)
+    found = {}
     for article in articles:
         headline = clean(article.get("headline"))
-        if re.search(pattern, headline) and article.get("url", "").startswith("https://"):
-            return {"text": f"{shorten(headline, 200)} ({article.get('source') or 'source'})", "url": article["url"]}
-    return None
-
-
-def stock_alerts(moves, state, cfg, date, today):
-    """One alert per stock, direction and trading day. A second source must confirm the move."""
-    day = datetime.fromisoformat(date)
-    for row in sorted(moves, key=lambda r: (r["symbol"] not in cfg["watchlist"], -abs(r["percent"]))):
-        symbol = row["symbol"]
-        key = f"{symbol}:{date}:{'up' if row['percent'] > 0 else 'down'}"
-        if key in state["moves"]:
+        if NOT_EVENTS.search(headline):
             continue
+        for label, effect, pattern in EVENTS:
+            if re.search(rf"{company_name}(?i:{GAP}(?:{pattern}))", headline):
+                found.setdefault(label, source(article) | {"label": label, "effect": effect})
+                break
+    return list(found.values())
+
+
+def analysts(symbol):
+    try:
+        latest = finnhub("stock/recommendation", symbol=symbol)[0]
+        return (f"Analysts: {latest['strongBuy'] + latest['buy']} buy, {latest['hold']} hold, "
+                f"{latest['sell'] + latest['strongSell']} sell.")
+    except (requests.RequestException, ValueError, LookupError, TypeError):
+        return ""
+
+
+def stock_alerts(rows, state, cfg, date, now, today):
+    """At most one alert per stock and run: a new event, a big move, or both together."""
+    day = datetime.fromisoformat(date)
+    seen_limit = (now - timedelta(days=cfg["remember_event_days"])).isoformat()
+    for row in rows:
+        symbol, watched = row["symbol"], row["symbol"] in cfg["watchlist"]
         # The second quote also filters out share splits, which look like huge moves in raw prices.
         quote = finnhub("quote", symbol=symbol)
         percent = quote.get("dp") or 0
         quoted = datetime.fromtimestamp(quote.get("t") or 0, NEW_YORK).date().isoformat()
-        if quoted != date or percent * row["percent"] <= 0 or abs(percent) < limit(symbol, cfg):
+        confirmed = quoted == date and percent * row["percent"] > 0
+        move = f"{symbol}:{date}:{'up' if percent > 0 else 'down'}"
+        big = confirmed and abs(percent) >= limit(symbol, cfg) and move not in state["moves"]
+
+        news = [a for a in finnhub("company-news", symbol=symbol, to=now.date().isoformat(),
+                                   **{"from": (day - timedelta(days=1)).date().isoformat()})
+                if a.get("url", "").startswith("https://")]
+        event = None
+        affected = confirmed and abs(percent) >= cfg["watchlist_event_move_percent" if watched else "event_move_percent"]
+        for found in find_events(symbol, row["name"], news):
+            key = f"{symbol}:{found['label']}"
+            if state["events"].get(key, "") > seen_limit:
+                state["events"][key] = now.isoformat()  # still in the news, so still the same event
+            elif affected and not event:
+                event = found
+                state["events"][key] = now.isoformat()
+        if not big and not event:
             continue
-        news = finnhub("company-news", symbol=symbol, to=date,
-                       **{"from": (day - timedelta(days=1)).date().isoformat()})
-        reason = find_reason(symbol, row["name"], percent, news)
-        state["moves"][key] = date
-        change = f"{'up' if percent > 0 else 'down'} {abs(percent):.1f}%"
-        weekday = f"on {day:%a}"
+        if confirmed and abs(percent) >= limit(symbol, cfg):
+            state["moves"][move] = date
+
+        reason = event or find_reason(symbol, row["name"], percent, news)
+        when = "today" if date == today else f"on {day:%a}"
+        change = f"{'up' if percent > 0 else 'down'} {abs(percent):.1f}%" if abs(percent) >= 0.05 else "unchanged"
+        title = f"{symbol}: {event['label']}, {change} {when}" if event else f"{symbol} {change} {when}"
+        lines = [reason["text"] if reason else "No clear reason found.", event["effect"] if event else "", analysts(symbol)]
         yield {
-            "title": f"{symbol} {change} {'today' if date == today else weekday}",
-            "recap": f"{symbol} {change} {weekday}",
+            "title": title, "recap": title.replace("today", f"on {day:%a}"),
             "url": reason["url"] if reason else f"https://finance.yahoo.com/quote/{symbol.replace('.', '-')}",
-            "body": reason["text"] if reason else "No clear reason found.",
+            "body": "\n".join(line for line in lines if line),
         }
 
 
@@ -296,16 +381,17 @@ def route(state, alerts, now, cfg, zone, dashboard):
     local = now.astimezone(zone)
     today, quiet = local.date().isoformat(), is_quiet(local, cfg)
     if not quiet and f"{local:%H:%M}" >= cfg["summary_time"] and state["summary_day"] != today:
-        missed = state["missed"]
+        missed, previous = state["missed"], state["summary_day"]
+        state["missed"], state["summary_day"] = [], today
         lines = [f"• {a['recap']}" for a in missed[:25]]
         if len(missed) > 25:
             lines.append(f"…and {len(missed) - 25} more on the dashboard.")
-        state["outbox"].append({
-            "kind": "summary", "title": f"Morning summary: {len(missed)} missed",
-            "body": "\n".join(lines) or "No alerts were held back since the last summary.",
-            "url": dashboard, "missed": missed, "previous": state["summary_day"],
-        })
-        state["missed"], state["summary_day"] = [], today
+        # Nothing held back means nothing to say, so no message.
+        if missed:
+            state["outbox"].append({
+                "kind": "summary", "title": f"Morning summary: {len(missed)} missed",
+                "body": "\n".join(lines), "url": dashboard, "missed": missed, "previous": previous,
+            })
     for alert in alerts:
         if quiet or state["count"].get(today, 0) >= cfg["max_per_day"]:
             state["missed"].append(alert)
@@ -349,7 +435,7 @@ def deliver(state, now, post=post):
 # ---------- saved state ----------
 
 def new_state():
-    return {"stories": [], "moves": {}, "companies": {}, "missed": [], "outbox": [], "retry": [],
+    return {"stories": [], "moves": {}, "events": {}, "companies": {}, "missed": [], "outbox": [], "retry": [],
             "count": {}, "summary_day": "", "log": [], "view": {}}
 
 
@@ -367,7 +453,7 @@ def load(path=STATE):
     if not path.exists():
         return new_state()
     raw = path.read_bytes()
-    return json.loads(cipher().decrypt(raw[:12], raw[12:], None))
+    return new_state() | json.loads(cipher().decrypt(raw[:12], raw[12:], None))
 
 
 # ---------- commands ----------
@@ -384,7 +470,8 @@ def collect(state, cfg, now):
     alerts, state["retry"] = state["retry"], []
 
     stories = find_stories(fetch_articles(cfg["news"], now, problems), cfg["news"])
-    alerts += news_alerts(stories, state, cfg["news"], now)
+    if cfg["news"]["notify"]:
+        alerts += news_alerts(stories, state, cfg["news"], now)
 
     stocks = {}
     if all(os.environ.get(k) for k in ("ALPACA_KEY", "ALPACA_SECRET", "FINNHUB_KEY")):
@@ -392,9 +479,10 @@ def collect(state, cfg, now):
             rows, date = market_rows(cfg["stocks"]["watchlist"])
             stocks = pick_stocks(rows, cfg["stocks"], state["companies"], now) | {"date": date}
             old = (now - timedelta(days=30)).date().isoformat()
-            state["moves"] = {k: d for k, d in state["moves"].items() if d > old}
+            for memory in ("moves", "events"):
+                state[memory] = {k: d for k, d in state[memory].items() if d > old}
             # One at a time, so an error halfway keeps the alerts already found.
-            for alert in stock_alerts(stocks.pop("moves"), state, cfg["stocks"], date, today):
+            for alert in stock_alerts(stocks.pop("check"), state, cfg["stocks"], date, now, today):
                 alerts.append(alert)
         except (requests.RequestException, ValueError, KeyError) as error:
             problems.append(f"Stock data could not be read ({type(error).__name__}).")

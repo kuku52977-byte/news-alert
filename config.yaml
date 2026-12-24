@@ -4,6 +4,8 @@
 timezone: Europe/Prague        # Summer and winter time are handled automatically.
 
 news:
+  # World news stays on the dashboard. Set to true to also get it on your phone.
+  notify: false
   window_hours: 6              # Only count articles this recent.
   notify_outlets: 4            # Notify when this many different outlets cover a story.
   # How alike two headlines must be to count as one event (0 to 1).
@@ -32,6 +34,11 @@ stocks:
   watchlist: [AAPL, NVDA, TSLA, MSFT, AMZN]
   watchlist_move_percent: 5    # Notify when a watchlist stock moves this much in a day.
   other_move_percent: 10       # Notify when any other tracked stock moves this much.
+  # A company event (CEO leaving, contract lost, lawsuit...) notifies only if it seems to affect the stock,
+  # meaning the price also moved at least this much that day.
+  watchlist_event_move_percent: 2
+  event_move_percent: 5        # The same, for stocks not on the watchlist.
+  remember_event_days: 5       # The same kind of event at one company stays quiet until it is out of the news this long.
   min_company_value_usd: 2000000000   # Ignore smaller companies (2 billion dollars).
   list_length: 8               # Rows in each dashboard list.
 

@@ -1,6 +1,7 @@
 # News and stock alerts
 
-Checks world news and US stocks about three times an hour on GitHub's computers, and sends the biggest ones to your phone.
+Checks US stocks about three times an hour on GitHub's computers. Your phone gets a message only when a stock is affected.
+World news is on the dashboard.
 Your PC can be off. It costs nothing.
 
 ## Setup (about 20 minutes, once)
@@ -16,7 +17,7 @@ Your PC can be off. It costs nothing.
    Create an API key in the paper dashboard. You get a key and a secret. The secret is shown only once.
 2. **Finnhub** (company size, news): sign up at https://finnhub.io for the free personal plan and copy the API key.
 
-News alerts work without these two, so you can add them later.
+Phone alerts need both. Without them only the world news on the dashboard works.
 
 ### 3. Put the project on GitHub
 1. At https://github.com/new create a **public** repository called `news-alert`. Don't add any files to it.
@@ -44,11 +45,21 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 3. On your phone, open `https://YOUR-NAME.github.io/news-alert/#DASHBOARD_KEY`, with your name and your key filled in.
    You only need the key the first time. After that the plain address works on that phone.
 
+## What you get on your phone
+- **A company event that moved the price:** boss leaving, contract won or lost, weak outlook, lawsuit, recall, takeover and so on.
+  The price must have moved 2% or more for your watchlist, or 5% or more for other big companies.
+- **A big move on its own:** 5% for your watchlist, 10% for others. If no article explains it, it says "No clear reason found."
+- **In each message:** the headline, today's move, how that kind of news usually affects a price, and how many analysts say
+  buy, hold or sell. This is general information. It does not predict the price or tell you what to do.
+- **Morning summary:** only on days when something was held back overnight or by the daily limit.
+
+The app finds events by the wording of English headlines, so it will miss some and sometimes misread one. Tap to read the article.
+
 ## Good to know
 - **Change settings:** edit `config.yaml` on GitHub and commit. The next run uses it.
-- **Timing:** GitHub can start runs late, or skip one. The summary goes out on the first run after 08:00.
-- **Repeats:** a story stays blocked while 4 or more outlets keep covering it, and for 3 days after. A stock can alert once
-  per trading day in each direction. If it is unclear whether an alert arrived, it is not sent again.
+- **Timing:** GitHub can start runs late, or skip one. A summary goes out on the first run after 08:00.
+- **Repeats:** a world story (if you switch those on) stays blocked while 4 or more outlets keep covering it, and for 3 days after. A stock can alert once
+  per trading day in each direction, and the same kind of event at one company stays quiet until it is out of the news for 5 days. If it is unclear whether an alert arrived, it is not sent again.
 - **Public repo:** anyone can see the code and `config.yaml`, including the watchlist. The dashboard data and alert history are
   encrypted. If the dashboard key leaks, delete the `data` branch and set a new key. This also clears the memory of sent alerts.
 - **Preview on your PC:** `.venv\Scripts\python app.py preview` prints alerts and sends nothing.

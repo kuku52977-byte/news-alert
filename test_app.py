@@ -16,7 +16,7 @@ PRAGUE = ZoneInfo("Europe/Prague")
 RULES = {"max_per_day": 6, "summary_time": "08:00", "quiet_from": "22:00", "quiet_until": "07:30"}
 NEWS = {"group_similarity": 0.6, "repeat_similarity": 0.5, "notify_outlets": 4, "remember_days": 3}
 STOCKS = {"watchlist": ["AAPL", "NVDA"], "watchlist_move_percent": 5, "other_move_percent": 10,
-          "min_company_value_usd": 2e9, "list_length": 8}
+          "watchlist_event_move_percent": 2, "event_move_percent": 5, "remember_event_days": 5, "min_company_value_usd": 2e9, "list_length": 8}
 
 
 def at(text):
@@ -51,6 +51,7 @@ class Rules(unittest.TestCase):
         for utc_before, utc_after in (("2026-07-01T05:59", "2026-07-01T06:00"), ("2026-12-01T06:59", "2026-12-01T07:00"),
                                       ("2026-03-29T05:59", "2026-03-29T06:00"), ("2026-10-25T06:59", "2026-10-25T07:00")):
             state = app.new_state()
+            state["missed"] = [alert()]
             for stamp, expected in ((utc_before, 0), (utc_after, 1), (utc_after, 1)):
                 now = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
                 app.route(state, [], now, RULES, PRAGUE, "")
@@ -120,25 +121,71 @@ class Stocks(unittest.TestCase):
         rows = [self.row("AAPL", 6), self.row("BIG", -12), self.row("TINY", 40), self.row("FUND", 30)]
         with patch.object(app, "finnhub", fake):
             picked = app.pick_stocks(rows, STOCKS, {}, at("2026-07-01T18:00"))
-        self.assertEqual({r["symbol"] for r in picked["moves"]}, {"AAPL", "BIG"})
+        self.assertEqual({r["symbol"] for r in picked["check"]}, {"AAPL", "BIG"})
 
-    def alerts(self, state, symbol, percent, quote, news=()):
-        stamp = datetime(2026, 7, 1, 18, tzinfo=timezone.utc).timestamp()
+    def alerts(self, state, symbol, percent, quote, headlines=(), days=0):
+        stamp = datetime(2026, 7, 1, 18, tzinfo=timezone.utc)
 
         def fake(path, **kw):
-            return {"dp": quote, "t": stamp} if path == "quote" else list(news)
+            if path == "stock/recommendation":
+                return [{"strongBuy": 10, "buy": 20, "hold": 5, "sell": 1, "strongSell": 1}]
+            if path == "quote":
+                return {"dp": quote, "t": stamp.timestamp()}
+            return [{"headline": h, "url": "https://x.y", "source": "S"} for h in headlines]
         with patch.object(app, "finnhub", fake):
-            return list(app.stock_alerts([self.row(symbol, percent)], state, STOCKS, "2026-07-01", "2026-07-01"))
+            return list(app.stock_alerts([self.row(symbol, percent)], state, STOCKS, "2026-07-01",
+                                         stamp + timedelta(days=days), "2026-07-01"))
 
     def test_move_is_sent_once(self):
         state = app.new_state()
         first = self.alerts(state, "NVDA", 6.2, 6.2)
-        self.assertEqual((first[0]["title"], first[0]["body"]), ("NVDA up 6.2% today", "No clear reason found."))
+        self.assertEqual(first[0]["title"], "NVDA up 6.2% today")
+        self.assertEqual(first[0]["body"], "No clear reason found.\nAnalysts: 30 buy, 5 hold, 2 sell.")
         self.assertEqual(self.alerts(state, "NVDA", 9, 9), [])
 
     def test_split_or_small_move_is_not_sent(self):
         self.assertEqual(self.alerts(app.new_state(), "NVDA", -90, 0.4), [])
         self.assertEqual(self.alerts(app.new_state(), "BIG", 9, 9), [])
+
+    def test_event_is_sent_once_with_plain_info(self):
+        state, news = app.new_state(), ["NVDA loses $2 billion contract with the army"]
+        first = self.alerts(state, "NVDA", -2.4, -2.4, news)
+        self.assertEqual(first[0]["title"], "NVDA: contract lost or ended, down 2.4% today")
+        self.assertIn("usually pushes a price down", first[0]["body"])
+        self.assertEqual(self.alerts(app.new_state(), "NVDA", -0.4, -0.4, news), [])  # price not affected
+        for days in (0, 4, 8):  # still in the news: stays quiet past remember_event_days
+            self.assertEqual(self.alerts(state, "NVDA", -2.4, -2.4, news, days), [])
+        self.assertEqual(len(self.alerts(state, "NVDA", -2.4, -2.4, ["NVDA CEO resigns"], 8)), 1)
+
+    def test_event_and_big_move_are_one_alert(self):
+        state = app.new_state()
+        self.assertEqual(len(self.alerts(state, "NVDA", -7, -7, ["NVDA cuts full-year outlook"])), 1)
+        self.assertEqual(self.alerts(state, "NVDA", -8, -8), [])
+
+    def test_other_stocks_need_event_and_move(self):
+        news = ["BIG CEO steps down"]
+        self.assertEqual(self.alerts(app.new_state(), "BIG", -2, -2, news), [])
+        self.assertEqual(len(self.alerts(app.new_state(), "BIG", -6, -6, news)), 1)
+
+    def test_event_headlines(self):
+        def labels(headline, symbol="NVDA", name="NVIDIA Corp"):
+            return [e["label"] for e in app.find_events(symbol, name, [{"headline": headline, "url": "https://x.y"}])]
+        for headline, label in (
+                ("Nvidia CEO Jensen Huang to step down", "top boss leaving"), ("Nvidia CEO Jensen Huang steps down", "top boss leaving"),
+                ("Nvidia wins $5 billion Pentagon contract", "contract won"),
+                ("Nvidia shares fall after losing key contract", "contract lost or ended"),
+                ("Nvidia stock slides after CEO resigns", "top boss leaving"),
+                ("Nvidia beats quarterly earnings estimates", "results beat forecasts"),
+                ("Nvidia sued over patents", "legal trouble"), ("Nvidia to acquire chip startup", "takeover news"),
+                ("Nvidia rises after Intel CEO resigns", None), ("Intel CEO resigns as Nvidia gains", None),
+                ("Nvidia could lose a big contract", None), ("Will Nvidia win the contract?", None),
+                ("Nvidia class action lawsuit: investors who lost money", None), ("Nvidia unveils new chip", None),
+                ("Nvidia issues soft 2027 outlook", "weak outlook"), ("Batteries sold on Nvidia recalled over fires", None),
+                ("New nvidia recalls", None)):
+            self.assertEqual(labels(headline), [label] if label else [], headline)
+        self.assertEqual(labels("General Motors recalls 100,000 trucks", "GM", "General Motors Co"), ["product recall"])
+        self.assertEqual(labels("General Electric recalls ovens", "GM", "General Motors Co"), [])
+        self.assertEqual(labels("F-35 maker wins contract", "F", "Ford Motor Co"), [])
 
     def test_reason_needs_company_direction_and_cause(self):
         def reason(headline, percent=6):
@@ -156,7 +203,7 @@ class Storage(unittest.TestCase):
             keys = [base64.urlsafe_b64encode(bytes([n]) * 32).decode().rstrip("=") for n in (1, 2)]
             with patch.dict(os.environ, DASHBOARD_KEY=keys[0]):
                 app.save({"a": "č"}, path)
-                self.assertEqual(app.load(path), {"a": "č"})
+                self.assertEqual(app.load(path)["a"], "č")
             with patch.dict(os.environ, DASHBOARD_KEY=keys[1]), self.assertRaises(Exception):
                 app.load(path)
 
