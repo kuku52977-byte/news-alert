@@ -32,7 +32,8 @@ jobs:
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       DASHBOARD_KEY: ${{ secrets.DASHBOARD_KEY }}
       ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
-      ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+      # The second name is the spelling saved on GitHub, where secrets cannot be renamed.
+      ALPACA_SECRET: ${{ secrets.ALPACA_SECRET || secrets.APLACA_SECRET }}
       FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
       MODEL_CACHE: ${{ github.workspace }}/.model
     steps:
