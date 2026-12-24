@@ -143,3 +143,314 @@ def news_alerts(stories, state, cfg, now, embed=embed):
     for old in known:
         del old["vectors"]
     return alerts
+
+
+# ---------- stocks ----------
+
+NEW_YORK = ZoneInfo("America/New_York")
+UP = r"(?:up|higher|ris\w+|rose|jump\w*|surg\w+|soar\w*|climb\w*|gain\w*|rall(?:y|ies|ied)\w*|pop(?:s|ped)?|spik\w+)"
+DOWN = r"(?:down|lower|fall\w*|fell|drop\w*|slump\w*|plung\w+|slid\w*|tumbl\w+|sink\w*|sank|plummet\w*|crash\w*)"
+CAUSE = r"(?:after|as|on|following|amid|because)"
+CAP_DAYS = 7
+CAP_LOOKUPS = 40  # shortcut: stays inside Finnhub's 60 calls a minute; the rest wait for the next run
+
+
+def alpaca(url, **params):
+    headers = {"APCA-API-KEY-ID": os.environ["ALPACA_KEY"], "APCA-API-SECRET-KEY": os.environ["ALPACA_SECRET"]}
+    reply = requests.get(url, params=params, headers=headers, timeout=30)
+    reply.raise_for_status()
+    return reply.json()
+
+
+def finnhub(path, **params):
+    time.sleep(1.1)
+    headers = {"X-Finnhub-Token": os.environ["FINNHUB_KEY"]}
+    reply = requests.get(f"https://finnhub.io/api/v1/{path}", params=params, headers=headers, timeout=20)
+    reply.raise_for_status()
+    return reply.json()
+
+
+def market_rows(watchlist):
+    """Every US-listed stock with its move on the latest trading day (15 minutes delayed)."""
+    assets = alpaca("https://paper-api.alpaca.markets/v2/assets", status="active", asset_class="us_equity")
+    symbols = {a["symbol"] for a in assets if a.get("tradable") and a.get("exchange") != "OTC"
+               and re.fullmatch(r"[A-Z]{1,5}(\.[A-Z])?", a["symbol"])}
+    symbols = sorted(symbols | set(watchlist))
+    rows = {}
+    for start in range(0, len(symbols), 400):
+        batch = alpaca("https://data.alpaca.markets/v2/stocks/snapshots",
+                       symbols=",".join(symbols[start:start + 400]), feed="delayed_sip")
+        for symbol, snap in batch.items():
+            today, before = (snap or {}).get("dailyBar"), (snap or {}).get("prevDailyBar")
+            if today and before and before["c"]:
+                rows[symbol] = {"symbol": symbol, "price": today["c"], "date": today["t"][:10],
+                                "percent": (today["c"] / before["c"] - 1) * 100,
+                                "traded": today["c"] * today["v"]}
+    if not rows:
+        raise ValueError("no prices returned")
+    latest = max(row["date"] for row in rows.values())
+    return [row for row in rows.values() if row["date"] == latest], latest
+
+
+def usd_rate(currency):
+    if currency in ("USD", "", None):
+        return 1
+    if not hasattr(usd_rate, "rates"):
+        reply = requests.get("https://open.er-api.com/v6/latest/USD", timeout=20)
+        reply.raise_for_status()
+        usd_rate.rates = reply.json()["rates"]
+    return usd_rate.rates[currency]
+
+
+def company(symbol, companies, now, budget):
+    """Company name and value in USD, remembered for a week. Funds have no profile, so their value is 0."""
+    known = companies.get(symbol)
+    if known and known["until"] > now.isoformat():
+        return known
+    if budget[0] <= 0:
+        return None
+    budget[0] -= 1
+    profile = finnhub("stock/profile2", symbol=symbol)
+    value = (profile.get("marketCapitalization") or 0) * 1e6 / usd_rate(profile.get("currency"))
+    companies[symbol] = {"name": profile.get("name", symbol), "value": value,
+                         "until": (now + timedelta(days=CAP_DAYS)).isoformat()}
+    return companies[symbol]
+
+
+def pick_stocks(rows, cfg, companies, now, budget=None):
+    """Drop funds and small companies, then build the three lists and the alert candidates."""
+    budget = budget or [CAP_LOOKUPS]
+    watchlist = cfg["watchlist"]
+    # Big companies trade the most money, so checking in that order finds them first.
+    by_traded = sorted(rows, key=lambda r: -r["traded"])
+    big_moves = [r for r in by_traded if abs(r["percent"]) >= cfg["other_move_percent"]]
+    some_moves = [r for r in by_traded if 4 <= abs(r["percent"]) < cfg["other_move_percent"]]
+    queue = [r for r in rows if r["symbol"] in watchlist] + big_moves[:60] + by_traded[:40] + some_moves[:60]
+    kept = {}
+    for row in queue:
+        info = company(row["symbol"], companies, now, budget)
+        if row["symbol"] in watchlist or (info and info["value"] >= cfg["min_company_value_usd"]):
+            kept[row["symbol"]] = row | {"name": info["name"] if info else row["symbol"]}
+    kept = list(kept.values())
+    n = cfg["list_length"]
+    return {
+        "watchlist": sorted((r for r in kept if r["symbol"] in watchlist), key=lambda r: watchlist.index(r["symbol"])),
+        "gainers": [r for r in sorted(kept, key=lambda r: -r["percent"]) if r["percent"] > 0][:n],
+        "losers": [r for r in sorted(kept, key=lambda r: r["percent"]) if r["percent"] < 0][:n],
+        "active": sorted(kept, key=lambda r: -r["traded"])[:n],
+        "moves": [r for r in kept if abs(r["percent"]) >= limit(r["symbol"], cfg)],
+    }
+
+
+def limit(symbol, cfg):
+    return cfg["watchlist_move_percent"] if symbol in cfg["watchlist"] else cfg["other_move_percent"]
+
+
+def find_reason(symbol, name, percent, articles):
+    """A headline counts only if it names the company, the right direction and a cause, in that order."""
+    word = re.escape(re.split(r"[\s,.]", name)[0])
+    pattern = rf"\b(?:(?i:{word})|{re.escape(symbol)})\b.*\b(?i:{UP if percent > 0 else DOWN})\b.*\b(?i:{CAUSE})\b"
+    for article in articles:
+        headline = clean(article.get("headline"))
+        if re.search(pattern, headline) and article.get("url", "").startswith("https://"):
+            return {"text": f"{shorten(headline, 200)} ({article.get('source') or 'source'})", "url": article["url"]}
+    return None
+
+
+def stock_alerts(moves, state, cfg, date, today):
+    """One alert per stock, direction and trading day. A second source must confirm the move."""
+    day = datetime.fromisoformat(date)
+    for row in sorted(moves, key=lambda r: (r["symbol"] not in cfg["watchlist"], -abs(r["percent"]))):
+        symbol = row["symbol"]
+        key = f"{symbol}:{date}:{'up' if row['percent'] > 0 else 'down'}"
+        if key in state["moves"]:
+            continue
+        # The second quote also filters out share splits, which look like huge moves in raw prices.
+        quote = finnhub("quote", symbol=symbol)
+        percent = quote.get("dp") or 0
+        quoted = datetime.fromtimestamp(quote.get("t") or 0, NEW_YORK).date().isoformat()
+        if quoted != date or percent * row["percent"] <= 0 or abs(percent) < limit(symbol, cfg):
+            continue
+        news = finnhub("company-news", symbol=symbol, to=date,
+                       **{"from": (day - timedelta(days=1)).date().isoformat()})
+        reason = find_reason(symbol, row["name"], percent, news)
+        state["moves"][key] = date
+        change = f"{'up' if percent > 0 else 'down'} {abs(percent):.1f}%"
+        weekday = f"on {day:%a}"
+        yield {
+            "title": f"{symbol} {change} {'today' if date == today else weekday}",
+            "recap": f"{symbol} {change} {weekday}",
+            "url": reason["url"] if reason else f"https://finance.yahoo.com/quote/{symbol.replace('.', '-')}",
+            "body": reason["text"] if reason else "No clear reason found.",
+        }
+
+
+# ---------- notification rules ----------
+
+def is_quiet(local, cfg):
+    return not cfg["quiet_until"] <= f"{local:%H:%M}" < cfg["quiet_from"]
+
+
+def route(state, alerts, now, cfg, zone, dashboard):
+    """Decide what goes out now and what waits for the morning summary."""
+    local = now.astimezone(zone)
+    today, quiet = local.date().isoformat(), is_quiet(local, cfg)
+    if not quiet and f"{local:%H:%M}" >= cfg["summary_time"] and state["summary_day"] != today:
+        missed = state["missed"]
+        lines = [f"• {a['recap']}" for a in missed[:25]]
+        if len(missed) > 25:
+            lines.append(f"…and {len(missed) - 25} more on the dashboard.")
+        state["outbox"].append({
+            "kind": "summary", "title": f"Morning summary: {len(missed)} missed",
+            "body": "\n".join(lines) or "No alerts were held back since the last summary.",
+            "url": dashboard, "missed": missed, "previous": state["summary_day"],
+        })
+        state["missed"], state["summary_day"] = [], today
+    for alert in alerts:
+        if quiet or state["count"].get(today, 0) >= cfg["max_per_day"]:
+            state["missed"].append(alert)
+        else:
+            state["count"] = {today: state["count"].get(today, 0) + 1}
+            state["outbox"].append(alert | {"kind": "alert", "day": today})
+
+
+def post(title, body, url):
+    """Return 'sent', 'failed' (certainly not delivered) or 'unknown'."""
+    message = {"topic": os.environ["NTFY_TOPIC"], "title": title, "message": body}
+    if url:
+        message["click"] = url
+    try:
+        reply = requests.post("https://ntfy.sh", json=message, timeout=20)
+    except requests.ConnectTimeout:
+        return "failed"
+    except requests.RequestException as error:
+        reason = getattr(error.args[0], "reason", None) if error.args else None
+        # DNS and refused connections never reached ntfy. Anything else might have.
+        return "failed" if "NewConnection" in type(reason).__name__ or "NameResolution" in type(reason).__name__ \
+            else "unknown"
+    return "sent" if reply.ok else "failed" if reply.status_code < 500 else "unknown"
+
+
+def deliver(state, now, post=post):
+    """Send the outbox. Only a certain failure is retried, so nothing can arrive twice."""
+    for item in state["outbox"]:
+        result = post(item["title"], item["body"], item["url"])
+        if result == "failed" and item["kind"] == "summary":
+            state["missed"] = item["missed"] + state["missed"]
+            state["summary_day"] = item["previous"]
+        elif result == "failed":
+            state["count"][item["day"]] = max(0, state["count"].get(item["day"], 0) - 1)
+            state["retry"].append({k: item[k] for k in ("title", "recap", "url", "body")})
+        state["log"].insert(0, {"time": now.isoformat(), "title": item["title"], "body": item["body"],
+                                "url": item["url"], "result": result})
+    state["outbox"], state["log"] = [], state["log"][:20]
+
+
+# ---------- saved state ----------
+
+def new_state():
+    return {"stories": [], "moves": {}, "companies": {}, "missed": [], "outbox": [], "retry": [],
+            "count": {}, "summary_day": "", "log": [], "view": {}}
+
+
+def cipher():
+    return AESGCM(base64.urlsafe_b64decode(os.environ["DASHBOARD_KEY"].strip() + "="))
+
+
+def save(data, path):
+    path.parent.mkdir(exist_ok=True)
+    nonce = secrets.token_bytes(12)
+    path.write_bytes(nonce + cipher().encrypt(nonce, json.dumps(data).encode(), None))
+
+
+def load(path=STATE):
+    if not path.exists():
+        return new_state()
+    raw = path.read_bytes()
+    return json.loads(cipher().decrypt(raw[:12], raw[12:], None))
+
+
+# ---------- commands ----------
+
+def collect(state, cfg, now):
+    zone = ZoneInfo(cfg["timezone"])
+    today = now.astimezone(zone).date().isoformat()
+    problems = []
+    # Anything still here means the last run died while sending. It may have arrived, so never resend it.
+    for item in state["outbox"]:
+        state["log"].insert(0, {"time": now.isoformat(), "title": item["title"], "body": item["body"],
+                                "url": item["url"], "result": "unknown"})
+    state["outbox"] = []
+    alerts, state["retry"] = state["retry"], []
+
+    stories = find_stories(fetch_articles(cfg["news"], now, problems), cfg["news"])
+    alerts += news_alerts(stories, state, cfg["news"], now)
+
+    stocks = {}
+    if all(os.environ.get(k) for k in ("ALPACA_KEY", "ALPACA_SECRET", "FINNHUB_KEY")):
+        try:
+            rows, date = market_rows(cfg["stocks"]["watchlist"])
+            stocks = pick_stocks(rows, cfg["stocks"], state["companies"], now) | {"date": date}
+            old = (now - timedelta(days=30)).date().isoformat()
+            state["moves"] = {k: d for k, d in state["moves"].items() if d > old}
+            # One at a time, so an error halfway keeps the alerts already found.
+            for alert in stock_alerts(stocks.pop("moves"), state, cfg["stocks"], date, today):
+                alerts.append(alert)
+        except (requests.RequestException, ValueError, KeyError) as error:
+            problems.append(f"Stock data could not be read ({type(error).__name__}).")
+    else:
+        problems.append("Stock tracking is off until the Alpaca and Finnhub keys are added.")
+
+    route(state, alerts, now, cfg["notifications"], zone, os.environ.get("DASHBOARD_URL", ""))
+    state["view"] = {
+        "updated": now.isoformat(), "problems": problems, "stocks": stocks,
+        "stories": [{"title": s["articles"][0]["title"], "outlets": len(s["outlets"]),
+                     "links": list({a["outlet"]: {"outlet": a["outlet"], "url": a["url"]}
+                                    for a in reversed(s["articles"])}.values())}
+                    for s in stories if len(s["outlets"]) >= 2][:15],
+    }
+    # The log of a public repo is public too, so print counts only.
+    print(f"{len(stories)} stories, {len(alerts)} new alerts, {len(state['outbox'])} to send, "
+          f"{len(problems)} problems")
+
+
+def main(command):
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    now = datetime.now(timezone.utc)
+    if command == "collect":
+        state = load()
+        collect(state, cfg, now)
+        save(state, STATE)
+    elif command == "send":
+        state = load()
+        deliver(state, now)
+        save(state, STATE)
+    elif command == "site":
+        state = load()
+        SITE.mkdir(exist_ok=True)
+        (SITE / "index.html").write_bytes((ROOT / "index.html").read_bytes())
+        save(state["view"] | {"log": state["log"], "missed": state["missed"]}, SITE / "data.enc")
+    elif command == "preview":
+        state = new_state()
+        collect(state, cfg, now)
+        for item in state["outbox"] + state["missed"]:
+            print(f"\n{item['title']}\n{item['body']}\n{item['url']}")
+        for problem in state["view"]["problems"]:
+            print(f"\nProblem: {problem}")
+    elif command == "test":
+        result = post("Test from your news app", "If you can read this, notifications work.",
+                      os.environ.get("DASHBOARD_URL", ""))
+        print(f"Test notification: {result}")
+        if result != "sent":
+            sys.exit(1)
+    elif command == "keys":
+        print("NTFY_TOPIC    news-" + secrets.token_hex(12))
+        print("DASHBOARD_KEY " + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    main(sys.argv[1] if len(sys.argv) > 1 else "")
