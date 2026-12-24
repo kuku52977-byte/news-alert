@@ -280,7 +280,7 @@ EVENTS = (
 # Guesses, opinion pieces and law-firm adverts are not events.
 NOT_EVENTS = re.compile(r"\?|\b(?:could|may|might|would|should|if|why|rumou?r\w*|reportedly|denies|denied|law firm|"
                         r"class action|investor alert|shareholder alert|deadline|investors who)\b", re.I)
-VAGUE_NAMES = {"the", "general", "american", "united", "first", "national", "international", "bank", "southern", "global"}
+VAGUE_NAMES = {"the", "general", "american", "united", "first", "national", "international", "bank", "southern", "global", "ge"}
 
 
 def name_pattern(symbol, name):

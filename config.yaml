@@ -31,7 +31,8 @@ news:
     - {name: iROZHLAS, url: "https://www.irozhlas.cz/rss/irozhlas/section/zpravy-svet", lang: cs}
 
 stocks:
-  watchlist: [AAPL, NVDA, TSLA, MSFT, AMZN]
+  # GEV is GE Vernova, ORCL is Oracle, SPY is a fund that follows the S&P 500 index.
+  watchlist: [AAPL, NVDA, TSLA, MSFT, AMZN, GEV, ASML, ORCL, SPY]
   watchlist_move_percent: 5    # Notify when a watchlist stock moves this much in a day.
   other_move_percent: 10       # Notify when any other tracked stock moves this much.
   # A company event (CEO leaving, contract lost, lawsuit...) notifies only if it seems to affect the stock,

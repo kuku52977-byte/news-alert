@@ -185,6 +185,8 @@ class Stocks(unittest.TestCase):
             self.assertEqual(labels(headline), [label] if label else [], headline)
         self.assertEqual(labels("General Motors recalls 100,000 trucks", "GM", "General Motors Co"), ["product recall"])
         self.assertEqual(labels("General Electric recalls ovens", "GM", "General Motors Co"), [])
+        self.assertEqual(labels("GE wins engine contract", "GEV", "GE Vernova Inc"), [])
+        self.assertEqual(labels("GE Vernova wins turbine contract", "GEV", "GE Vernova Inc"), ["contract won"])
         self.assertEqual(labels("F-35 maker wins contract", "F", "Ford Motor Co"), [])
 
     def test_reason_needs_company_direction_and_cause(self):
