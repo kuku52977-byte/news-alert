@@ -19,9 +19,9 @@ Your PC can be off. It costs nothing.
 News alerts work without these two, so you can add them later.
 
 ### 3. Put the project on GitHub
-1. At https://github.com/new create a **public** repository called `news-alerts`. Don't add any files to it.
+1. At https://github.com/new create a **public** repository called `news-alert`. Don't add any files to it.
 2. In the terminal, run these with your GitHub name filled in. A sign-in window opens the first time.
-   - `git remote add origin https://github.com/YOUR-NAME/news-alerts.git`
+   - `git remote add origin https://github.com/YOUR-NAME/news-alert.git`
    - `git push -u origin main`
 
 ### 4. Add the private values
@@ -41,7 +41,7 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 ### 6. Test it
 1. **Actions → News and stock alerts → Run workflow**, tick the test box, and run. Your phone should buzz within two minutes.
 2. Run it again with the box **unticked**. This is a real run.
-3. On your phone, open `https://YOUR-NAME.github.io/news-alerts/#DASHBOARD_KEY`, with your name and your key filled in.
+3. On your phone, open `https://YOUR-NAME.github.io/news-alert/#DASHBOARD_KEY`, with your name and your key filled in.
    You only need the key the first time. After that the plain address works on that phone.
 
 ## Good to know
